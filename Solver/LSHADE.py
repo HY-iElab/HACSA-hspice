@@ -4,12 +4,12 @@ from numba import njit
 
 from Solver.Solver import Solver as _Solver
 from Solver._random import _randint, _random, _random53, _random_open, _seed_rng
+from Solver._ranking import ranked_indices
 
 
 MEMORY_SIZE = 5
 P_BEST_RATE = 0.11
 ARC_RATE = 1.4
-
 
 
 def _cxx_round(value):
@@ -18,11 +18,11 @@ def _cxx_round(value):
 
 @njit(cache=True, nogil=True, error_model="numpy", boundscheck=False, fastmath={"contract"})
 def _generate_children(population, fitness, n, archive, arc_n, memory_sf, memory_cr, p_num,
-                       seed, children, pop_sf, pop_cr, sf_cdf0, rng_state):
+                       seed, children, parameters, sf_cdf0, rng_state):
     _seed_rng(rng_state, seed)
     dim = population.shape[1]
     total = n + arc_n
-    pbest_indices = np.argpartition(fitness[:n], n - p_num)[n - p_num:]
+    pbest_indices = ranked_indices(fitness[:n], p_num)
     for i in range(MEMORY_SIZE):
         sf_cdf0[i] = 0.5 - atan(memory_sf[i] * 10.0) / pi
     has_normal = 0
@@ -68,45 +68,48 @@ def _generate_children(population, fitness, n, archive, arc_n, memory_sf, memory
         r2 += r2 >= hi
         forced = _randint(rng_state, dim)
         cr_threshold = np.uint64(cr * 9007199254740992.0)
-
+        parent, elite, first = population[target], population[pbest], population[r1]
+        second = archive[r2 - n] if r2 >= n else population[r2]
+        child = children[target]
         for j in range(dim):
-            parent = population[target, j]
+            value = parent[j]
             if j == forced or _random53(rng_state) < cr_threshold:
-                xr2 = archive[r2 - n, j] if r2 >= n else population[r2, j]
-                value = parent + sf * (population[pbest, j] - parent) + sf * (population[r1, j] - xr2)
+                value += sf * (elite[j] - value)
+                value += sf * (first[j] - second[j])
                 if value < 0.0:
-                    value = 0.5 * parent
+                    value = 0.5 * parent[j]
                 elif value > 1.0:
-                    value = 0.5 * (1.0 + parent)
-            else:
-                value = parent
-            children[target, j] = value
-        pop_sf[target] = sf
-        pop_cr[target] = cr
+                    value = 0.5 * (1.0 + parent[j])
+            child[j] = value
+        parameters[0, target], parameters[1, target] = sf, cr
 
 
 @njit(cache=True, nogil=True, error_model="numpy", boundscheck=False, fastmath={"contract"})
-def _select_and_adapt(population, fitness, children, child_fitness, n, archive, arc_size,
-                      arc_n, pop_sf, pop_cr, memory_sf, memory_cr, memory_pos, seed, rng_state):
+def _select_and_adapt(population, fitness, children, child_fitness, n, target, archive, arc_size,
+                      arc_n, parameters, memory_sf, memory_cr, memory_pos, seed, rng_state):
     _seed_rng(rng_state, seed)
     sf_num = sf_den = cr_num = cr_den = 0.0
     dim = population.shape[1]
+    peak = 0.0
     for i in range(n):
-        child_fit = child_fitness[i]
+        peak = max(peak, child_fitness[i] - fitness[i])
+    rescale = 0 < peak < 1e-100 or peak > 1e100
+    for i in range(n):
+        child_fit = np.maximum(-1e3, child_fitness[i])
         parent_fit = fitness[i]
         if child_fit >= parent_fit:
             if child_fit > parent_fit:
-                if arc_size > 1:
-                    if arc_n < arc_size:
-                        archive_index = arc_n
-                        arc_n += 1
-                    else:
-                        archive_index = _randint(rng_state, arc_size)
-                    for j in range(dim):
-                        archive[archive_index, j] = population[i, j]
+                if arc_n < arc_size:
+                    archive_index = arc_n
+                    arc_n += 1
+                else:
+                    archive_index = _randint(rng_state, arc_size)
+                for j in range(dim):
+                    archive[archive_index, j] = population[i, j]
                 diff = child_fit - parent_fit
-                sf = pop_sf[i]
-                cr = pop_cr[i]
+                if rescale:
+                    diff /= peak
+                sf, cr = parameters[0, i], parameters[1, i]
                 sf_num += diff * sf * sf
                 sf_den += diff * sf
                 cr_num += diff * cr * cr
@@ -119,45 +122,30 @@ def _select_and_adapt(population, fitness, children, child_fitness, n, archive, 
         memory_sf[memory_pos] = sf_num / sf_den
         memory_cr[memory_pos] = cr_num / cr_den if cr_den > 0.0 else -1.0
         memory_pos = (memory_pos + 1) % MEMORY_SIZE
-    return arc_n, memory_pos
 
-
-@njit(cache=True, nogil=True, error_model="numpy", boundscheck=False, fastmath={"contract"})
-def _reduce_population(population, fitness, n, target, keep):
-    for i in range(n):
-        keep[i] = 1.0
-    remove = n - target
-    if remove > 4:
-        worst = np.argpartition(fitness[:n], remove)[:remove]
-        for i in range(remove):
-            keep[worst[i]] = 0.0
-    else:
-        for _ in range(remove):
-            worst = -1
-            worst_fit = 0.0
-            for i in range(n):
-                if keep[i] != 0.0 and (worst < 0 or fitness[i] < worst_fit):
-                    worst = i
-                    worst_fit = fitness[i]
-            keep[worst] = 0.0
-
-    dst = 0
-    dim = population.shape[1]
-    for src in range(n):
-        if keep[src] != 0.0:
+    if target < n:
+        remove = n - target
+        cutoff = np.partition(fitness[:n], remove - 1)[remove - 1]
+        ties = remove - np.count_nonzero(fitness[:n] < cutoff)
+        dst = 0
+        for src in range(n):
+            if fitness[src] < cutoff:
+                continue
+            if fitness[src] == cutoff and ties:
+                ties -= 1
+                continue
             if dst != src:
                 fitness[dst] = fitness[src]
                 for j in range(dim):
                     population[dst, j] = population[src, j]
             dst += 1
-    return dst
-
+    return arc_n, memory_pos
 
 
 class LSHADE(_Solver):
-    def __init__(self, dim, MAX_EVALS):
+    def __init__(self, dim, MAX_EVALS, circuit=None):
         super().__init__(dim, MAX_EVALS)
-        self.max_pop_size = _cxx_round(self.dim * 18.0)
+        self.max_pop_size = self.dim * 18
         self.population_size = self.max_pop_size
         self.min_pop_size = 4
         shape = (self.max_pop_size, self.dim)
@@ -170,45 +158,41 @@ class LSHADE(_Solver):
         self.memory_sf = np.full(MEMORY_SIZE, 0.5, dtype=self.dtype)
         self.memory_cr = np.full(MEMORY_SIZE, 0.5, dtype=self.dtype)
         self.memory_pos = self.eval_count = 0
-        self.initial = True
         self._children = np.empty(shape, dtype=self.dtype)
-        self._pop_sf = np.empty(self.max_pop_size, dtype=self.dtype)
-        self._pop_cr = np.empty(self.max_pop_size, dtype=self.dtype)
+        self._parameters = np.empty((2, self.max_pop_size), dtype=self.dtype)
         self._sf_cdf0 = np.empty(MEMORY_SIZE, dtype=self.dtype)
         self._rng_state = np.empty(4, dtype=np.uint64)
 
     def ask(self):
         n = self.population_size
-        if self.initial:
+        if not self.eval_count:
             return self.population[:n]
         p_num = max(2, _cxx_round(n * P_BEST_RATE))
         _generate_children(
             self.population, self.fitness, n, self.archive, self.arc_ind_count, self.memory_sf, self.memory_cr,
-            p_num, self.rng.bit_generator.random_raw() >> 1, self._children, self._pop_sf, self._pop_cr, self._sf_cdf0, self._rng_state,
+            p_num, self.rng.bit_generator.random_raw() >> 1, self._children, self._parameters,
+            self._sf_cdf0, self._rng_state,
         )
         return self._children[:n]
 
     def tell(self, x, fitness):
-        x, fitness = super().tell(x, fitness)
         n = self.population_size
-        if self.initial:
+        if not self.eval_count:
             self.population[:n] = x
-            self.fitness[:n] = fitness
+            np.maximum(-1e3, fitness, out=self.fitness[:n])
             self.eval_count = n
-            self.initial = False
             return
 
-        self.arc_ind_count, self.memory_pos = _select_and_adapt(
-            self.population, self.fitness, x, fitness, n, self.archive, self.arc_size,
-            self.arc_ind_count, self._pop_sf, self._pop_cr, self.memory_sf, self.memory_cr,
-            self.memory_pos, self.rng.bit_generator.random_raw() >> 1, self._rng_state,
-        )
         self.eval_count += n
         target = max(self.min_pop_size, _cxx_round(
             (self.min_pop_size - self.max_pop_size) * self.eval_count / self.MAX_EVALS + self.max_pop_size
         ))
+        self.arc_ind_count, self.memory_pos = _select_and_adapt(
+            self.population, self.fitness, x, fitness, n, target, self.archive, self.arc_size,
+            self.arc_ind_count, self._parameters, self.memory_sf, self.memory_cr,
+            self.memory_pos, self.rng.bit_generator.random_raw() >> 1, self._rng_state,
+        )
         if n > target:
-            self.population_size = _reduce_population(self.population, self.fitness, n, target, self._pop_cr)
-            self.arc_size = int(self.population_size * ARC_RATE)
-            if self.arc_ind_count > self.arc_size:
-                self.arc_ind_count = self.arc_size
+            self.population_size = target
+            self.arc_size = int(target * ARC_RATE)
+            self.arc_ind_count = min(self.arc_ind_count, self.arc_size)

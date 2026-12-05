@@ -3,15 +3,39 @@ from pathlib import Path
 chdir(Path(__file__).resolve().parent)
 
 from Instance.AutoCircuit import AutoCircuit
+import numpy as np
+
+
+class MyCircuit(AutoCircuit):
+    def calculateFoM(self, default=-0.1):
+        spec_batch, target_spec = self.spec_batch, self.target_spec
+        pre_weight, post_weight = self.pre_weight, self.post_weight
+        margins = spec_batch[:, :4] - target_spec[:4]
+        fom_batch = np.minimum(margins, 0.0) @ pre_weight[:4]
+        indices = np.flatnonzero(fom_batch == 0.0)
+        fom_batch += default
+        if indices.size:
+            self.postEvaluate(indices)
+            margin = spec_batch[indices, 4] - target_spec[4]
+            post = np.minimum(margin, 0.0) * pre_weight[4]
+            target_met = post == 0.0
+            post[target_met] = (
+                margins[indices[target_met]] @ post_weight[:4] + margin[target_met] * post_weight[4]
+            )
+            fom_batch[indices] = np.maximum(post, default)
+        self.fom_batch = fom_batch
+
+
 run_name = 0 
-circuit = AutoCircuit(run_name = run_name, deck_path="sample/deck_ts", deck_imports=["sample/pdk"], parallel=False, digits=3)
+circuit = MyCircuit(run_name = run_name, deck_path="sample/deck_ts", deck_imports=["sample/pdk"], parallel=False, digits=3, post_deck_path="sample/deck_ts_post")
 circuit.registerSpecs(
     ms0=["negative_total_current_uA"],
     ma0=["gain_db", "log10_ugbw", "pm_deg"],
+    post={"ma0": ["negative_input_noise_uV"]},
 )
-circuit.setTargetSpec([-5.2232, 38.2163, 6.6529, 60.0])#, 70.4884])
-circuit.setPreWeight([1 / 50.0, 1 / 40.0, 1 / 2.0, 1 / 64.0])#, 1 / 40.0])
-circuit.setPostWeight([1 / 50.0, 1 / 40.0, 1 / 2.0, 0.0])#, 1 / 40.0])
+circuit.setTargetSpec([-5.2232, 38.2163, 6.6529, 60.0, -40.0])
+circuit.setPreWeight([1 / 50.0, 1 / 40.0, 1 / 2.0, 1 / 64.0, 1 / 40.0])
+circuit.setPostWeight([1 / 50.0, 1 / 40.0, 1 / 2.0, 0.0, 1 / 40.0])
 circuit.setDesignSpace({
     # Design Space: (lower, upper, resolution, unit, is_log)
     "I": (1.0, 5.0, None, "u", True),
@@ -28,13 +52,13 @@ circuit.setDesignSpace({
 from Store.StoreParetoFront import StoreParetoFront
 store = StoreParetoFront(design_dim=circuit.design_dim
                          , spec_dim=circuit.spec_dim
-                         , reject_spec=[-100.0, 0.0, 6.0, 40.0]#, 40.0]
+                         , reject_spec=[-100.0, 0.0, 6.0, 40.0, -np.inf]
                          , temp_folder=circuit.temp_folder
                          , run_name=run_name)
 
 from Solver.CMAES import *
 MAX_EVALS = 20000
-solver = CMAES(dim=circuit.design_dim, MAX_EVALS=MAX_EVALS)
+solver = CMAES(dim=circuit.design_dim, MAX_EVALS=MAX_EVALS, circuit=circuit)
 
 
 import time
@@ -42,6 +66,7 @@ start_time = time.time()
 evaluations_done = 0
 while evaluations_done < MAX_EVALS:
     candidates = solver.ask()
+    if not len(candidates): break
 
     circuit.design_batch = candidates.copy()
     circuit.evaluateDesign()

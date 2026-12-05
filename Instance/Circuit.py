@@ -35,8 +35,8 @@ class Circuit:
 
         self.design_batch = None
         self.target_spec = np.zeros(self.spec_dim, dtype=np.float64)
-        self.pre_weight = np.zeros(self.spec_dim, dtype=np.float64)
-        self.post_weight = np.zeros(self.spec_dim, dtype=np.float64)
+        self.pre_weight = np.ones(self.spec_dim, dtype=np.float64)
+        self.post_weight = np.ones(self.spec_dim, dtype=np.float64)
         self.fom = fom
 
         shutil.rmtree(self.temp_folder, ignore_errors=True)
@@ -61,6 +61,10 @@ class Circuit:
     def reserveDesignBatch(self): raise NotImplementedError             
 
     def evaluateDesign(self):
+        self.evaluateSpecBatch()
+        self.calculateFoM()
+
+    def evaluateSpecBatch(self):
         self.reserveDesignBatch()    
         self.setSizeFromDesignBatch()        
         self.writeCircuit(self.temp_folder)
@@ -68,7 +72,6 @@ class Circuit:
         for i in range(self.batch_size):
             self.simulateCircuit(i)
             self.evaluateSpec(i, self.temp_folder)    
-        self.calculateFoM()
 
     def setTargetSpec(self, target_spec):
         self.target_spec[:] = target_spec

@@ -15,7 +15,8 @@ project_path = Path(__file__).resolve().parent
 def optimize(deck_path, design_space, max_evals, specs, reject_spec=None, target_spec=None,
              pre_weight=None, post_weight=None, auto_fom=7, run_name="",
              deck_imports=(), parallel=True, digits=3, fom=default_fom,
-             solver="CMAES", store_type=StoreParetoFront, early_stop=False):
+             solver="CMAES", store_type=StoreParetoFront, early_stop=False,
+             post_deck_path=None):
     chdir(project_path)
     circuit = AutoCircuit(
         run_name=run_name,
@@ -24,6 +25,7 @@ def optimize(deck_path, design_space, max_evals, specs, reject_spec=None, target
         parallel=parallel,
         digits=digits,
         fom=fom,
+        post_deck_path=post_deck_path,
     )
     circuit.registerSpecs(**specs)
     circuit.setDesignSpace(design_space)
@@ -53,13 +55,14 @@ def optimize(deck_path, design_space, max_evals, specs, reject_spec=None, target
         run_name=run_name,
     )
     solver = getattr(import_module(f"Solver.{solver}"), solver)(
-        dim=circuit.design_dim, MAX_EVALS=max_evals
+        dim=circuit.design_dim, MAX_EVALS=max_evals, circuit=circuit
     )
 
     start_time = time()
     evaluations_done = 0
     while evaluations_done < max_evals:
         candidates = solver.ask()
+        if not len(candidates): break
         circuit.design_batch = candidates.copy()
         circuit.evaluateDesign()
         evaluations_done += circuit.batch_size

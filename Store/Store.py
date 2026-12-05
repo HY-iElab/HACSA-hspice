@@ -20,6 +20,8 @@ class Store:
             if reject_spec is None
             else np.array(reject_spec, dtype=np.float64)
         )
+        if self.reject_spec.shape != (spec_dim,):
+            raise ValueError(f"reject_spec must contain {spec_dim} values")
         
         shutil.rmtree(self.result_folder, ignore_errors=True)
         os.makedirs(self.result_folder)
@@ -54,8 +56,9 @@ class Store:
         with open(os.path.join(self.result_folder, "result_spec.csv"), "w", newline="") as file:
             writer = csv.writer(file)
             writer.writerow(("idx", "fom", *circuit.spec_names))
-            for idx in range(self.size):
-                writer.writerow((idx, self.fom_container[idx], *self.spec_container[idx]))
+            spec = self.spec_container[:self.size].astype(object)
+            spec[self.spec_container[:self.size] == -np.inf] = None
+            writer.writerows(zip(range(self.size), self.fom_container[:self.size].tolist(), *spec.T.tolist()))
     
     def resetBestFoM(self):
         self.best_fom = -float("inf")
@@ -74,7 +77,7 @@ class Store:
             shutil.copyfile(os.path.join(self.temp_folder, f"param_{best_idx}"), os.path.join(self.result_folder, "best_param"))
             with open(os.path.join(self.result_folder, "best_spec"), "w") as file:
                 for name, value in zip(circuit.spec_names, circuit.spec_batch[best_idx]):
-                    file.write(f"{name} {value}\n")
+                    file.write(f"{name} {'' if value == -np.inf else value}\n")
                 file.write(f"fom {self.best_fom}\n")
             return True
         return False

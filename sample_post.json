@@ -1,0 +1,24 @@
+{
+  "run_name": "ts_post",
+  "deck_path": "sample/deck_ts",
+  "post_deck_path": "sample/deck_ts_post",
+  "deck_imports": ["sample/pdk"],
+  "specs": {
+    "ms0": ["negative_total_current_uA"],
+    "ma0": ["gain_db", "log10_ugbw", "pm_deg"],
+    "post": {"ma0": ["negative_input_noise_uV"]}
+  },
+  "max_evals": 20000,
+  "early_stop": false,
+  "target_spec": [-5.2232, 38.2163, 6.6529, 60.0, -40.0],
+  "pre_weight": [0.02, 0.025, 0.5, 0.015625, 0.025],
+  "post_weight": [0.02, 0.025, 0.5, 0.0, 0.025],
+  "design_space": {
+    "I": [1.0, 5.0, null, "u", true],
+    "C": [10, 1000, null, "f", false],
+    "L": [180, 360, 5, "n", false],
+    "W": [45, 90, 5, "n", false],
+    "M": [1, 60, 1, "", false],
+    "M0": [20, 60, 1, "", false]
+  }
+}

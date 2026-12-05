@@ -48,13 +48,16 @@ def _random(state):
 
 @njit(cache=True, inline="always")
 def _random_open(state):
-    return (float(_next_u64(state) >> np.uint64(11)) + 0.5) * 1.1102230246251565e-16
+    value = _random(state)
+    while value == 0.0:
+        value = _random(state)
+    return value
 
 
 @njit(cache=True, inline="always")
 def _randint(state, high):
     limit = np.uint64(9007199254740992 - 9007199254740992 % high)
-    value = _next_u64(state) >> np.uint64(11)
+    value = _random53(state)
     while value >= limit:
-        value = _next_u64(state) >> np.uint64(11)
+        value = _random53(state)
     return np.int64(value % np.uint64(high))

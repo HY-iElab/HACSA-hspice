@@ -5,10 +5,11 @@
 
 <a id="en"></a>
 
-For basic usage, see [README_en.md](../README.md#en).
+For basic usage, see [README.md](../README.md#en).
 
 - [Custom optimization loop](#en-custom-optimization-loop)
 - [Custom FoM](#en-custom-fom)
+- [Post evaluation](#en-post-evaluation)
 - [Storing results](#en-storing-results)
 - [Custom solver](#en-custom-solver)
 - [Custom deck or specs](#en-custom-deck-or-specs)
@@ -53,7 +54,7 @@ circuit.setPostWeight(config["post_weight"])
 
 The example uses `sample_manual.json`, which provides both targets and weights.
 
-- `AutoCircuit(...)`: Reads the deck to identify design variables and creates the circuit to simulate. Pass `deck_path`, `deck_imports`, and `run_name` directly from the configuration used in the README. For an approach other than `AutoCircuit`, see [Custom deck or specs](#en-custom-deck-or-specs).
+- `AutoCircuit(...)`: Reads the deck to identify design variables. For an approach other than `AutoCircuit`, see [Custom deck or specs](#en-custom-deck-or-specs).
 - `registerSpecs(**config["specs"])`: Registers the specs for each file suffix from the JSON configuration. `**` passes `{"ms0": [...], "ma0": [...]}` as the arguments `ms0=[...], ma0=[...]`. Set targets and weights after registration.
 - `setDesignSpace(...)`: Sets the search ranges for the design variables.
 - `setTargetSpec(...)`: Sets the target value for each spec.
@@ -76,17 +77,19 @@ from Solver.MySolver import MySolver
 
 max_evals = config["max_evals"]
 early_stop = config.get("early_stop", False)
-solver = MySolver(dim=circuit.design_dim, MAX_EVALS=max_evals)
+solver = MySolver(dim=circuit.design_dim, MAX_EVALS=max_evals, circuit=circuit)
 ```
 
 - `store`: Retains results according to the criteria implemented in `MyStore`. `circuit.design_dim` and `circuit.spec_dim` are the numbers of design variables and specs, respectively. `circuit.temp_folder` is the working folder containing the simulation files.
-- `max_evals`, `early_stop`: The evaluation count and early stopping setting from the JSON configuration. `early_stop` defaults to `False` if omitted.
-- `solver`: Passes the number of design variables as `dim` and the evaluation count as `MAX_EVALS` to `MySolver`. A custom solver may also accept other inputs.
+- `max_evals`, `early_stop`: The evaluation budget and early stopping setting from the JSON configuration. `early_stop` defaults to `False` if omitted.
+- `solver` receives the number of design variables in `dim`, the evaluation budget in `MAX_EVALS`, and the `Circuit` instance in `circuit`.
 
 ```python
 evaluations_done = 0
 while evaluations_done < max_evals:
     candidates = solver.ask()
+    if not len(candidates):
+        break
     circuit.design_batch = candidates.copy()
     circuit.evaluateDesign()
     evaluations_done += circuit.batch_size
@@ -101,7 +104,7 @@ while evaluations_done < max_evals:
 store.saveArchive(circuit)
 ```
 
-- `candidates` contains `batch_size` candidate designs. Each design specifies the netlist's design variable values in the range 0–1.
+- `candidates` contains `batch_size` candidate designs. Each design specifies values normalized to 0–1 for the netlist's design variables.
 - `circuit.evaluateDesign()` evaluates the candidates with HSPICE.
 - `Circuit.calculateFoM()` computes the FoM from the evaluated specs, and the solver and store use the results. To change the scoring function, see [Custom FoM](#en-custom-fom).
 - `spec_batch` and `fom_batch` follow the same design order as `design_batch`.
@@ -135,10 +138,10 @@ circuit.autoFoM(k=7, target=False)
 circuit.testDeck()
 ```
 
-- `autoFoM`: Computes targets and both weight arrays from `2**k` Sobol samples. `target=True` (default) keeps the current targets; `weights=False` keeps both weight arrays. Only `failed` values for each spec are excluded from its statistics.
-- `testDeck()`: Creates the `low` and `high` decks, with all design variables at their lower and upper bounds, respectively, along with `param_low` and `param_high`, then runs HSPICE. Inspect the run output and measurement files to check the deck. After the check, create a new circuit object for optimization.
+- `autoFoM`: Computes targets and both weight arrays from `2**k` Sobol samples. `target=True` (default) keeps the current targets, and `weights=False` keeps both weight arrays. Failed measurements are excluded from each spec's statistics. Specs registered in `post` are excluded from automatic setup.
+- `testDeck()`: Runs the `low` and `high` decks with the smallest and largest allowed values for each design variable, written to `param_low` and `param_high`. With `post_deck_path`, it also runs `post_low` and `post_high` using the same parameter files. Inspect the run output and measurement files to check the deck.
 
-The existing [main.py](../main.py) example configures the two-stage circuit directly in Python and evaluates designs sequentially, stopping when the targets are met. JSON runs default to parallel evaluation and continue until the evaluation budget is reached.
+Run [main.py](../main.py) with `python main.py` for an example that sets up two-stage amplifier optimization in Python, evaluates designs sequentially, and stops when the targets are met. JSON runs default to parallel evaluation and continue until the evaluation budget is reached.
 
 <a id="en-fom-contract"></a>
 
@@ -183,7 +186,7 @@ For a batch of N designs with S specs, the array shapes are:
 
 The specs and all three configuration arrays follow **the registration order in `specs`** (`circuit.spec_names`). Keep all arguments in the function signature, even if some are unused.
 
-The solver treats higher scores as better. With `"early_stop": true`, the run stops when the best FoM is 0 or greater, so return a negative score when any target is unmet and a nonnegative score when all targets are met. See [FoM definition](../README.md#en-fom-definition) for the default calculation.
+The solver treats higher scores as better. With `"early_stop": true`, the run stops when the best FoM is 0 or greater, so return a negative score when any target is unmet and a nonnegative score when all targets are met. See [Default FoM](../README.md#en-fom-definition) for the default calculation.
 
 <a id="en-example-ldo-scoring"></a>
 
@@ -191,10 +194,7 @@ The solver treats higher scores as better. With `"early_stop": true`, the run st
 
 Suppose the specs are registered in `specs` in the order `[-T_R, -I_Q, I_LOAD_MAX]`. Since lower `T_R` and `I_Q` values are better, their signs are reversed in the output.
 
-$$
-\mathrm{LDO\_FoM}
-= \frac{T_R \times I_Q}{I_{\mathrm{LOAD\_MAX}}}
-$$
+$`\mathrm{LDO\_FoM} = \frac{T_R \times I_Q}{I_{\mathrm{LOAD\_MAX}}}`$
 
 Before the targets are met, reduce the shortfalls. Afterward, maximize the reciprocal of the expression above. All three physical quantities and all `pre_weight` values must be positive.
 
@@ -219,11 +219,60 @@ def ldo_fom(spec_batch, target_spec, pre_weight, post_weight):
 
 `target_met` selects designs that meet all targets. The product of the two negative specs is `T_R × I_Q`. Define this function in your script and set `config["fom"] = ldo_fom`. Adjust the JSON configuration to match the LDO deck and its spec order.
 
+<a id="en-post-evaluation"></a>
+
+## Post evaluation
+
+Evaluating specs that require long simulations for every design is inefficient. Detailed analyses that repeat simulations, such as Monte Carlo, can be limited to designs selected using the first deck's results.
+
+[sample_post.json](../sample_post.json) is an example configuration for evaluating a two-stage amplifier with [deck_ts](../sample/deck_ts) and measuring input noise with [deck_ts_post](../sample/deck_ts_post).
+
+```bash
+python hacsa.py sample_post.json
+```
+
+The example's deck and spec settings are:
+
+```json
+{
+  "deck_path": "sample/deck_ts",
+  "post_deck_path": "sample/deck_ts_post",
+  "specs": {
+    "ms0": ["negative_total_current_uA"],
+    "ma0": ["gain_db", "log10_ugbw", "pm_deg"],
+    "post": {"ma0": ["negative_input_noise_uV"]}
+  },
+  "target_spec": [-5.2232, 38.2163, 6.6529, 60.0, -40.0],
+  "pre_weight": [0.02, 0.025, 0.5, 0.015625, 0.025],
+  "post_weight": [0.02, 0.025, 0.5, 0.0, 0.025]
+}
+```
+
+`target_spec`, `pre_weight`, `post_weight`, and `reject_spec` follow the registration order in `specs`, with `post` specs appended last. Pass `post={"ma0": ["negative_input_noise_uV"]}` to `registerSpecs(...)`; the example reads these measurements from `post_i.ma0`. Here, the first four values correspond to supply current (µA, sign reversed), gain (dB), unity-gain bandwidth (Hz, `log10` transformed), and phase margin (°). The last value corresponds to input noise over 1 Hz–10 kHz. The noise target is 40 µV or less, so its sign is reversed and its target is -40.0.
+
+Write the additional measurements in the post deck using the same [deck requirements](../README.md#en-deck-requirements), without overwriting files produced by `deck_path`. Read design variables from the same `@PARAM_PATH@` file in both decks, and use unique spec names across both decks. Set `.option measform=2` in the post deck as well. Include files needed by either deck in `deck_imports`.
+
+With the default FoM, the first four specs determine the pre-FoM. HACSA runs the post deck for designs with a pre-FoM of 0.
+
+$`\mathrm{FoM} = \mathrm{pre\_FoM} + \mathrm{post\_FoM}`$
+
+| Targets | `pre_FoM` | `post_FoM` |
+|---|---|---|
+| Any of the first four targets unmet | Sum of `(spec - target) × pre_weight` for the unmet targets among the first four | -0.1 |
+| First four targets met, noise target unmet | 0 | `(spec - target) × pre_weight` for the noise spec, with a minimum of -0.1 |
+| All five targets met | 0 | Sum of `(spec - target) × post_weight` over all five specs |
+
+If a post measurement fails, the post-FoM is -0.1. When all specs equal their targets, the FoM is 0. Improvements can make it positive. `"early_stop": true` stops at 0 or higher, while `false` continues optimizing.
+
+A custom evaluation procedure can call `postEvaluate(indices)` for any subset of designs in the current batch. [main.py](../main.py) calls it from a custom `calculateFoM()`.
+
+Targets default to `0` and both weight arrays to `1`. `autoFoM()` sets targets and weights for specs from `deck_path` and retains settings for `post_deck_path`. `run(config)` skips initial evaluation when all targets and weights are supplied.
+
 <a id="en-storing-results"></a>
 
 ## Storing results
 
-Implement `MyStore` from the earlier example as follows and save it in `Store/MyStore.py`. This implementation retains every result that passes `reject_spec`. For the default `StoreParetoFront` selection criteria and how to use the result files, see [RESULTS_en.md](RESULTS.md#en).
+Implement `MyStore` from the earlier example as follows and save it in `Store/MyStore.py`. This implementation retains every result that passes `reject_spec`. For the default `StoreParetoFront` selection criteria and how to use the result files, see [RESULTS.md](RESULTS.md#en).
 
 ```python
 import numpy as np
@@ -280,8 +329,8 @@ Subclass [Solver](../Solver/Solver.py), define `MySolver` in `Solver/MySolver.py
 
 | Method to implement | Role |
 |---|---|
-| `__init__(self, dim, MAX_EVALS)` | Receives the number of design variables and the evaluation budget |
-| `ask()` | Returns the next N candidate designs as an (N, dim) NumPy array, with each variable in the range 0–1 |
+| `__init__(self, dim, MAX_EVALS, circuit)` | Receives the number of design variables, the evaluation budget, and the `Circuit` instance |
+| `ask()` | Returns the next N candidate designs as an (N, dim) NumPy array with each variable in the range 0–1. An empty batch ends the search |
 | `tell(x, fitness)` | Receives the evaluated designs (N, dim) and scores (N,) and uses them to guide the search; higher scores are better |
 
 The calling code handles simulation and storage. If the constructor needs additional arguments, give them defaults or instantiate the solver directly in Python, as shown in [Custom optimization loop](#en-custom-optimization-loop).
@@ -290,7 +339,7 @@ The calling code handles simulation and storage. If the constructor needs additi
 
 ### Lower bound on scores passed to the solver
 
-The default `Solver.tell(x, fitness, sentinel=-1e3)` clamps `fitness` using `np.maximum(sentinel, fitness)`. LSHADE and TuRBO use this operation. It applies to every score below the bound, including scores from valid designs, and does not change the stored FoM.
+`Solver.tell(x, fitness, fitness_floor=-1e3)` clamps scores below `fitness_floor`. LSHADE and TuRBO use a lower bound of `-1e3` in the search. The stored FoM retains the original score.
 
 When changing this bound in a custom solver, keep it below valid scores. A bound that is too high can give failed and valid designs the same score; one that is too low can affect solvers that use score differences. CMAES bypasses this clamp and uses the ranking of the original scores.
 
@@ -300,7 +349,9 @@ When changing this bound in a custom solver, keep it below valid scores. A bound
 
 The default workflow creates an `AutoCircuit`. To use a different `Circuit`, write the object initialization and optimization loop in Python.
 
-Subclass [Circuit](../Instance/Circuit.py) and set the number of design variables, `design_dim`, and the spec names and order, `spec_names`, in the constructor. Accept the FoM function as `fom` and pass it to the parent constructor.
+To extend `AutoCircuit`, override the method for the behavior you want to change: `calculateFoM()` for scoring, `simulateCircuit(i)` for simulator execution, `evaluateSpec(i, folder)` for reading `deck_path` specs, or `evaluatePostSpec(i, folder)` for reading `post_deck_path` specs. The constructor selects sequential or parallel evaluation.
+
+Subclass [Circuit](../Instance/Circuit.py) and set the number of design variables, `design_dim`, and the unique spec names and their order, `spec_names`, in the constructor. Accept the FoM function as `fom` and pass it to the parent constructor.
 
 The default `evaluateDesign()` runs in the order below. Implement the methods marked as required, and also override `simulateCircuit` if the simulator must be run differently.
 
@@ -311,9 +362,13 @@ The default `evaluateDesign()` runs in the order below. Implement the methods ma
 | 3 | `writeCircuit(folder)` | Writes `param_0`, `param_1`, … to the specified folder | Required |
 | 4 | `renormalizeDesignBatch()` | Converts actual values adjusted by rounding or similar operations back to 0–1 and updates `design_batch` | Required |
 | 5 | `simulateCircuit(i)` → `evaluateSpec(i, folder)` | Simulates each design and reads its specs | Spec reading required |
-| 6 | `calculateFoM()` | Computes `fom_batch` using the assigned FoM function | Use the default implementation |
+| 6 | `calculateFoM()` | Computes `fom_batch` using the assigned FoM function | Default provided |
 
-For N designs, `design_batch` must have shape (N, design_dim), and `spec_batch` must have shape (N, spec_dim). `spec_batch[i]` contains real values in `spec_names` order, and the design variables in the corresponding row must represent the values actually simulated.
+`evaluateDesign()` calls `evaluateSpecBatch()` for steps 1–5, then `calculateFoM()`. `autoFoM()` calls only `evaluateSpecBatch()` to collect specs for automatic targets and weights.
+
+For N designs, `design_batch` must have shape (N, design_dim), and `spec_batch` must have shape (N, spec_dim). `spec_batch[i]` contains spec values in `spec_names` order, and the design variables in the corresponding row must represent the values actually simulated.
+
+To implement post evaluation, write `postEvaluate(indices)` to update `spec_batch` for the selected designs. Unmeasured specs are treated as `-inf` in Pareto comparisons and left blank in saved results; failed specs retain `-1e10`. The FoM calculation can call this method when additional measurements are needed.
 
 The default `simulateCircuit(i)` runs `hspice -i 0`, `hspice -i 1`, … in the working folder. Saving the best FoM requires `param_i` and the corresponding row of specs. If `valid_batch` is provided, only rows marked `True` are candidates for the best FoM; the default, `None`, includes all rows. To support deck checks, also implement `testDeck()`.
 
@@ -321,18 +376,11 @@ The default `simulateCircuit(i)` runs `hspice -i 0`, `hspice -i 1`, … in the w
 
 ### Reading measurement results
 
-`AutoCircuit.registerSpecs(...)` creates a parser for each suffix and fixes the spec names and their column indices in the result array. Input order determines `spec_names` order, and spec names are case-insensitive. Registration also recreates the target and weight arrays with zeros, so call it before setting their values.
+`AutoCircuit.registerSpecs(...)` creates a parser for each suffix and fixes the spec names and their column indices in the result array. Input order determines `spec_names` order, with `post` specs appended last, and spec names are case-insensitive. Registration also recreates targets as `0` and both weight arrays as `1`, so call it before setting their values.
 
-`evaluateSpec(i, folder)` fills `spec_batch[i]` as follows.
+`evaluateSpec(i, folder)` reads the registered `<i>.<suffix>` files. `evaluatePostSpec(i, folder)` reads the `post_<i>.<suffix>` files registered in `post`. In each file, `name = value` entries can appear in any order.
 
-1. Opens each registered `<i>.<suffix>` file once in binary mode.
-2. If the name to the left of `=` is a registered spec, reads the value on the right as a `float` and writes it to the corresponding column.
-3. If the value is `failed`, writes `-1e10` to that column.
-4. Once all required specs have been found, stops reading that file and moves to the next suffix.
-
-The parser does not interpret the meaning of analyses or `.measure` statements. Entries may appear in any order within a result file, but every registered name must be present.
-
-If a registered file is missing, execution stops when the parser tries to open it. If the file exists but a name is missing, its column is left unwritten and may contain a previous or uninitialized value. Missing entries are not converted to `failed`. The `temp/error` folder is created, but parameter files are not moved there. `failed` does not change `valid_batch`; it affects the FoM and `reject_spec` filtering rather than a separate validity filter.
+After a deck runs, HACSA records `-1e10` for each registered spec whose file or name is missing or whose value is `failed` or nonfinite. If the deck at `deck_path` does not produce a registered file, HACSA copies `param_i` to `error` in the working folder.
 
 `Circuit` computes the FoM, `Solver` performs the search, and `Store` retains results. A custom parser must preserve the design and spec order. The solver and store do not recalculate the FoM.
 
@@ -347,6 +395,7 @@ If a registered file is missing, execution stops when the parser tries to open i
 
 - [Custom optimization loop](#ko-custom-optimization-loop)
 - [Custom FoM](#ko-custom-fom)
+- [Post evaluation](#ko-post-evaluation)
 - [Storing results](#ko-storing-results)
 - [Custom solver](#ko-custom-solver)
 - [Custom deck or specs](#ko-custom-deck-or-specs)
@@ -391,7 +440,7 @@ circuit.setPostWeight(config["post_weight"])
 
 이 예제는 target과 weight가 모두 있는 `sample_manual.json`을 사용한다.
 
-- `AutoCircuit(...)`: deck을 읽어 설계 변수를 파악하고, 시뮬레이션할 회로를 만든다. `deck_path`, `deck_imports`, `run_name`은 README에서 사용한 설정을 그대로 전달한다. (AutoCircuit과 다른 방식을 원한다면 [Custom deck or specs](#ko-custom-deck-or-specs)를 참고 바람)
+- `AutoCircuit(...)`: deck을 읽어 설계 변수를 파악한다. (AutoCircuit과 다른 방식을 원한다면 [Custom deck or specs](#ko-custom-deck-or-specs)를 참고 바람)
 - `registerSpecs(**config["specs"])`: JSON의 suffix별 spec을 등록한다. `**`는 `{"ms0": [...], "ma0": [...]}`를 `ms0=[...], ma0=[...]` 인자로 전달한다. target과 weight는 등록 후 설정한다.
 - `setDesignSpace(...)`: 설계 변수의 탐색 범위를 지정한다.
 - `setTargetSpec(...)`: 각 spec의 목표값을 지정한다.
@@ -414,17 +463,19 @@ from Solver.MySolver import MySolver
 
 max_evals = config["max_evals"]
 early_stop = config.get("early_stop", False)
-solver = MySolver(dim=circuit.design_dim, MAX_EVALS=max_evals)
+solver = MySolver(dim=circuit.design_dim, MAX_EVALS=max_evals, circuit=circuit)
 ```
 
 - `store`: `MyStore`에 구현한 기준으로 결과를 보관한다. `circuit.design_dim`과 `circuit.spec_dim`은 각각 설계 변수 수와 spec 수이며, `circuit.temp_folder`는 시뮬레이션 파일이 있는 작업 폴더이다.
-- `max_evals`, `early_stop`: JSON의 평가 횟수와 조기 종료 설정이다. `early_stop`을 생략하면 `False`를 사용한다.
-- `solver`: `MySolver`에 설계 변수 수를 `dim`으로, 평가 횟수를 `MAX_EVALS`로 전달한다. custom solver이므로 다른 입력도 취할 수 있다.
+- `max_evals`, `early_stop`: JSON의 평가 종료 기준 횟수와 조기 종료 설정이다. `early_stop`을 생략하면 `False`를 사용한다.
+- `solver`는 `dim`으로 설계 변수 수, `MAX_EVALS`로 평가 종료 기준 횟수, `circuit`으로 `Circuit` 인스턴스를 받는다.
 
 ```python
 evaluations_done = 0
 while evaluations_done < max_evals:
     candidates = solver.ask()
+    if not len(candidates):
+        break
     circuit.design_batch = candidates.copy()
     circuit.evaluateDesign()
     evaluations_done += circuit.batch_size
@@ -439,7 +490,7 @@ while evaluations_done < max_evals:
 store.saveArchive(circuit)
 ```
 
-- `candidates`는 `batch_size` 개의 설계안이다. 각 설계안은 netlist 설계 변수의 값을 0~1 범위로 지정한다.
+- `candidates`는 `batch_size`개의 설계안이다. 각 설계안은 netlist의 설계 변수를 0~1로 정규화한 값으로 나타낸다.
 - `candidates`는 `circuit.evaluateDesign()`을 통해 HSPICE로 평가된다.
 - 평가된 spec은 `Circuit.calculateFoM()`에서 FoM으로 계산되며 solver와 store는 그 결과를 사용한다. FoM 계산식을 바꾸려면 [Custom FoM](#ko-custom-fom)을 참고한다.
 - `spec_batch`와 `fom_batch`는 `design_batch`와 같은 설계안 순서를 따른다.
@@ -473,10 +524,10 @@ circuit.autoFoM(k=7, target=False)
 circuit.testDeck()
 ```
 
-- `autoFoM`: `2**k`개의 Sobol 표본으로 target과 두 weight를 구한다. `target=True`(기본값)는 설정된 target을 유지하고, `weights=False`는 두 weight를 유지한다. 각 spec의 `failed` 값만 통계에서 제외한다.
-- `testDeck()`: 모든 설계 변수가 하한인 `low`와 상한인 `high` deck, `param_low`, `param_high`를 만들고 HSPICE를 실행한다. 실행 출력과 측정 파일로 deck을 점검한다. 점검을 마친 뒤 최적화할 회로는 다시 생성한다.
+- `autoFoM`: `2**k`개의 Sobol 표본으로 target과 두 weight를 구한다. `target=True`(기본값)는 설정된 target을 유지하고, `weights=False`는 두 weight를 유지한다. 각 spec의 실패값은 통계에서 제외한다. `post`에 등록한 spec은 자동 설정에서 제외한다.
+- `testDeck()`: 각 설계 변수의 탐색 가능한 최솟값과 최댓값을 `param_low`와 `param_high`에 기록하고 `low`와 `high` deck을 실행한다. `post_deck_path`가 있으면 같은 param 파일을 사용하는 `post_low`, `post_high`도 실행한다. 실행 출력과 측정 파일로 deck을 점검한다.
 
-기존 [main.py](../main.py)는 two-stage 회로를 Python에서 직접 구성하는 예제이며, 순차 평가하고 target 달성 시 종료한다. JSON 실행의 기본값은 병렬 평가·평가 횟수까지 진행이다.
+[main.py](../main.py)는 2단 증폭기의 최적화 설정을 Python에서 지정하는 예제로, `python main.py`로 실행하며 순차 평가하고 target 달성 시 종료한다. JSON 실행의 기본값은 병렬 평가·평가 횟수까지 진행이다.
 
 <a id="ko-fom-contract"></a>
 
@@ -509,9 +560,9 @@ circuit, store = run(config)
 
 `run(config)`는 최적화와 저장을 마친 뒤 `circuit`, `store`를 반환한다.
 
-한 번에 평가하는 설계안이 N개, spec이 S개일 때 배열 크기는 다음과 같다.
+한 번에 평가하는 설계안이 N개, spec이 S개일 때 각 배열의 `shape`는 다음과 같다.
 
-| 이름 | 의미 | NumPy 배열 크기 |
+| 이름 | 의미 | NumPy 배열의 `shape` |
 |---|---|---|
 | `spec_batch` | 설계안별 spec. 한 행이 한 설계안 | (N, S) |
 | `target_spec` | spec별 목표값 | (S,) |
@@ -521,7 +572,7 @@ circuit, store = run(config)
 
 spec과 세 설정 배열은 **`specs`의 등록 순서**(`circuit.spec_names`)를 따른다. 사용하지 않는 인자도 함수 정의에는 남겨 둔다.
 
-solver는 점수가 클수록 좋다고 판단한다. `"early_stop": true`이면 최고 FoM이 0 이상일 때 종료하므로, target 미달에는 음수, 모두 달성하면 0 이상을 반환한다. 기본 계산식은 [FoM 정의](../README.md#ko-fom-정의)를 참고한다.
+solver는 점수가 클수록 좋다고 판단한다. `"early_stop": true`이면 최고 FoM이 0 이상일 때 종료하므로, target 미달에는 음수, 모두 달성하면 0 이상을 반환한다. 기본 계산식은 [Default FoM](../README.md#ko-fom-정의)를 참고한다.
 
 <a id="ko-예-ldo-점수-계산"></a>
 
@@ -529,10 +580,7 @@ solver는 점수가 클수록 좋다고 판단한다. `"early_stop": true`이면
 
 `specs`에 `[-T_R, -I_Q, I_LOAD_MAX]` 순서로 spec을 등록했다고 하자. 작을수록 좋은 `T_R`, `I_Q`는 부호를 반전해 저장한다.
 
-$$
-\mathrm{LDO\_FoM}
-= \frac{T_R \times I_Q}{I_{\mathrm{LOAD\_MAX}}}
-$$
+$`\mathrm{LDO\_FoM} = \frac{T_R \times I_Q}{I_{\mathrm{LOAD\_MAX}}}`$
 
 target 달성 전에는 부족분을 줄이고, 달성 후에는 위 값의 역수를 키운다. 세 물리량과 모든 `pre_weight` 값은 양수여야 한다.
 
@@ -556,6 +604,55 @@ def ldo_fom(spec_batch, target_spec, pre_weight, post_weight):
 ```
 
 `target_met`은 모든 target을 만족한 설계안을 고른다. 두 음수 spec의 곱은 `T_R × I_Q`이다. 실행 코드에 이 함수를 정의하고 `config["fom"] = ldo_fom`으로 지정한다. JSON도 해당 LDO deck과 spec 순서에 맞춘다.
+
+<a id="ko-post-evaluation"></a>
+
+## Post evaluation
+
+긴 시뮬레이션이 필요한 spec을 모든 설계안에 대해 평가하면 비효율적이다. Monte Carlo처럼 시뮬레이션을 반복하는 심층 분석은 첫 deck의 결과를 보고 고른 설계안에만 수행할 수 있다.
+
+[sample_post.json](../sample_post.json)은 [deck_ts](../sample/deck_ts)로 2단 증폭기를 평가하고 [deck_ts_post](../sample/deck_ts_post)로 입력 잡음을 측정하는 예시 설정이다.
+
+```bash
+python hacsa.py sample_post.json
+```
+
+예시의 deck과 spec 설정은 다음과 같다.
+
+```json
+{
+  "deck_path": "sample/deck_ts",
+  "post_deck_path": "sample/deck_ts_post",
+  "specs": {
+    "ms0": ["negative_total_current_uA"],
+    "ma0": ["gain_db", "log10_ugbw", "pm_deg"],
+    "post": {"ma0": ["negative_input_noise_uV"]}
+  },
+  "target_spec": [-5.2232, 38.2163, 6.6529, 60.0, -40.0],
+  "pre_weight": [0.02, 0.025, 0.5, 0.015625, 0.025],
+  "post_weight": [0.02, 0.025, 0.5, 0.0, 0.025]
+}
+```
+
+`target_spec`, `pre_weight`, `post_weight`, `reject_spec`은 `specs`의 등록 순서를 따르며, `post`의 spec은 마지막 순서로 집계된다. `registerSpecs(...)`에 `post={"ma0": ["negative_input_noise_uV"]}`를 전달하며, 예제에서는 이 측정값을 `post_i.ma0`에서 읽는다. 예제의 앞 네 값은 전원 전류(µA, 부호 반전), 이득(dB), 단위 이득 대역폭(Hz, `log10` 변환), 위상 여유(°)에 대응한다. 마지막 값은 1 Hz–10 kHz의 입력 잡음이다. 잡음 목표는 40 µV 이하이므로 측정값의 부호를 반전하고 target을 -40.0으로 둔다.
+
+추가 측정식은 `deck_path`의 출력 파일을 덮어쓰지 않도록 기존 [deck 작성 규칙](../README.md#ko-deck-작성-규칙)에 맞춰 추가 deck에 작성한다. 두 deck은 동일한 `@PARAM_PATH@` 파일을 include해 설계 변수 값을 읽고, 중복되지 않는 spec 이름을 사용한다. 추가 deck에도 `.option measform=2`를 지정한다. 두 deck이 필요로 하는 파일은 `deck_imports`에 넣는다.
+
+기본 FoM은 앞 네 spec으로 pre-FoM을 계산한다. HACSA는 pre-FoM이 0인 설계안에 대해 추가 deck을 실행한다.
+
+$`\mathrm{FoM} = \mathrm{pre\_FoM} + \mathrm{post\_FoM}`$
+
+| target 달성 여부 | `pre_FoM` | `post_FoM` |
+|---|---|---|
+| 앞 네 target 중 하나라도 미달 | 앞 네 spec 중 미달한 항목의 `(spec - target) × pre_weight` 합 | -0.1 |
+| 앞 네 target 달성, 잡음 target 미달 | 0 | 잡음 spec의 `(spec - target) × pre_weight`, 하한 -0.1 |
+| 다섯 target 모두 달성 | 0 | 다섯 spec의 `(spec - target) × post_weight` 합 |
+
+추가 측정에 실패하면 post-FoM은 -0.1이다. 모든 spec이 target과 같으면 FoM은 0이고, 목표를 넘으면 양수가 될 수 있다. `"early_stop": true`는 0 이상에서 종료하고, `false`는 계속 최적화한다.
+
+평가 절차를 직접 구현할 때는 현재 batch에서 원하는 설계안을 골라 `postEvaluate(indices)`를 호출할 수 있다. [main.py](../main.py)는 `calculateFoM()`을 재정의해 호출하는 예이다.
+
+target의 기본값은 `0`, 두 weight 배열의 기본값은 `1`이다. `autoFoM()`은 `deck_path`의 spec에 대한 target·weight를 자동 설정하고 `post_deck_path`의 설정은 유지한다. `run(config)`는 target과 두 weight를 모두 지정하면 초기 평가를 생략한다.
 
 <a id="ko-storing-results"></a>
 
@@ -595,7 +692,7 @@ circuit, store = run(config)
 
 `reject_spec`을 생략하면 `MyStore`는 모든 결과를 보관한다.
 
-다른 저장 기준도 [Store](../Store/Store.py)를 상속해 `updateArchive`에 구현한다. 세 입력 배열의 같은 행은 같은 설계안이며, 설계 변수는 0~1로 환산된 값이다.
+다른 저장 기준도 [Store](../Store/Store.py)를 상속해 `updateArchive`에 구현한다. 세 입력 배열의 같은 행은 같은 설계안이며, 설계 변수 값은 0~1로 정규화되어 있다.
 
 기본 `saveArchive(circuit)`로 저장하려면 다음 값을 유지한다.
 
@@ -618,8 +715,8 @@ circuit, store = run(config)
 
 | 구현할 부분 | 역할 |
 |---|---|
-| `__init__(self, dim, MAX_EVALS)` | 설계 변수 수와 평가 횟수 기준을 받는다 |
-| `ask()` | 다음에 평가할 설계안 N개를 (N, dim) NumPy 배열로 반환한다. 각 변수는 0~1 범위이다 |
+| `__init__(self, dim, MAX_EVALS, circuit)` | 설계 변수 수, 평가 횟수 기준, `Circuit` 인스턴스를 받는다 |
+| `ask()` | 다음에 평가할 설계안 N개를 각 변수가 0~1 범위인 (N, dim) NumPy 배열로 반환한다. 빈 batch를 반환하면 탐색을 종료한다 |
 | `tell(x, fitness)` | 평가한 설계안 (N, dim)과 점수 (N,)을 받아 탐색에 반영한다. 점수는 클수록 좋다 |
 
 시뮬레이션과 저장은 실행 코드가 담당한다. 추가 생성자 인자가 필요하면 기본값을 두거나, [Custom optimization loop](#ko-custom-optimization-loop)을 참고해 Python에서 직접 생성한다.
@@ -628,7 +725,7 @@ circuit, store = run(config)
 
 ### Solver에 전달되는 점수 하한
 
-기본 `Solver.tell(x, fitness, sentinel=-1e3)`는 `fitness`를 `np.maximum(sentinel, fitness)`로 제한한다. LSHADE와 TuRBO가 이 처리를 사용한다. 실패 설계안뿐 아니라 하한보다 낮은 모든 점수에 적용하며, 저장된 FoM은 바꾸지 않는다.
+`Solver.tell(x, fitness, fitness_floor=-1e3)`는 `fitness_floor`를 점수의 하한으로 적용한다. LSHADE와 TuRBO는 탐색할 때 `-1e3`을 하한으로 쓴다. 저장 결과에는 원래 FoM 점수를 기록한다.
 
 custom solver에서 하한을 바꿀 때는 정상 점수보다 낮게 잡는다. 너무 높으면 실패 설계안과 정상 설계안이 같은 점수로 처리될 수 있고, 너무 낮으면 점수 차이를 사용하는 solver의 탐색에 영향을 줄 수 있다. CMAES는 이 하한 처리를 거치지 않고 원래 점수의 순위를 사용한다.
 
@@ -638,7 +735,9 @@ custom solver에서 하한을 바꿀 때는 정상 점수보다 낮게 잡는다
 
 기본 실행은 `AutoCircuit`을 생성한다. 다른 `Circuit`을 쓰려면 객체 생성과 최적화 루프를 Python으로 작성한다.
 
-[Circuit](../Instance/Circuit.py)을 상속하고 생성자에서 설계 변수 수 `design_dim`과 spec 이름·순서 `spec_names`를 정한다. FoM 함수를 `fom`으로 받아 부모 생성자에도 전달한다.
+`AutoCircuit`을 확장할 때는 바꿀 동작의 메서드를 재정의한다. 점수 계산은 `calculateFoM()`, 시뮬레이터 실행은 `simulateCircuit(i)`, `deck_path`의 spec 읽기는 `evaluateSpec(i, folder)`, `post_deck_path`의 spec 읽기는 `evaluatePostSpec(i, folder)`가 담당한다. 생성자에서 순차·병렬 실행을 선택한다.
+
+[Circuit](../Instance/Circuit.py)을 상속하고 생성자에서 설계 변수 수 `design_dim`과 중복 없는 spec 이름·순서 `spec_names`를 정한다. FoM 함수를 `fom`으로 받아 부모 생성자에도 전달한다.
 
 기본 `evaluateDesign()`의 실행 순서이다. ‘직접 구현’ 항목을 작성하고, 시뮬레이터 실행 방식이 다르면 `simulateCircuit`도 바꾼다.
 
@@ -647,11 +746,15 @@ custom solver에서 하한을 바꿀 때는 정상 점수보다 낮게 잡는다
 | 1 | `reserveDesignBatch()` | 설계안 수에 맞춰 `batch_size`, 결과 배열, 실행용 deck 파일을 준비한다 | 직접 구현 |
 | 2 | `setSizeFromDesignBatch()` | 0~1의 설계 변수 값을 실제 회로 값으로 바꾼다 | 직접 구현 |
 | 3 | `writeCircuit(folder)` | 지정 폴더에 `param_0`, `param_1`, …을 쓴다 | 직접 구현 |
-| 4 | `renormalizeDesignBatch()` | 반올림 등으로 바뀐 실제 값을 다시 0~1로 환산해 `design_batch`에 반영한다 | 직접 구현 |
+| 4 | `renormalizeDesignBatch()` | 반올림 등으로 바뀐 실제 값을 다시 0~1로 정규화해 `design_batch`에 반영한다 | 직접 구현 |
 | 5 | `simulateCircuit(i)` → `evaluateSpec(i, folder)` | 각 설계안을 실행하고 spec을 읽는다 | spec 읽기 직접 구현 |
-| 6 | `calculateFoM()` | 지정한 FoM 함수로 `fom_batch`를 계산한다 | 기본 구현 사용 |
+| 6 | `calculateFoM()` | 지정한 FoM 함수로 `fom_batch`를 계산한다 | 기본 구현 제공 |
 
-N개 설계안에 대해 `design_batch`는 (N, design_dim), `spec_batch`는 (N, spec_dim) 크기여야 한다. `spec_batch[i]`는 `spec_names` 순서의 실수 값이며, 같은 행의 설계 변수는 실제 시뮬레이션한 값과 일치해야 한다.
+`evaluateDesign()`은 `evaluateSpecBatch()`로 1–5단계를 실행하고 `calculateFoM()`을 호출한다. `autoFoM()`은 `evaluateSpecBatch()`만 호출해 자동 target·weight 설정에 쓸 spec을 얻는다.
+
+N개 설계안에 대해 `design_batch.shape`는 (N, design_dim), `spec_batch.shape`는 (N, spec_dim)이어야 한다. `spec_batch[i]`는 `spec_names` 순서의 spec 값이며, 같은 행의 설계 변수는 실제 시뮬레이션한 값과 일치해야 한다.
+
+추가 평가를 직접 구현하려면 `postEvaluate(indices)`가 지정된 설계안의 `spec_batch`를 갱신하도록 작성한다. 미측정 spec은 Pareto 비교에서 `-inf`로 취급하고 저장 결과에는 빈칸으로 남기며, 측정 실패값은 `-1e10`을 유지한다. FoM 계산에 추가 측정이 필요하면 이 메서드를 호출할 수 있다.
 
 기본 `simulateCircuit(i)`는 작업 폴더에서 `hspice -i 0`, `hspice -i 1`, …을 실행한다. 최고 FoM 저장에는 `param_i` 파일과 해당 행의 spec이 필요하다. `valid_batch`가 있으면 `True`인 행만 최고 FoM 후보로 사용하며, 기본값 `None`이면 모든 행을 사용한다. deck 점검 기능을 제공하려면 `testDeck()`도 구현한다.
 
@@ -659,18 +762,11 @@ N개 설계안에 대해 `design_batch`는 (N, design_dim), `spec_batch`는 (N, 
 
 ### 측정 결과 읽기
 
-`AutoCircuit.registerSpecs(...)`는 suffix마다 parser를 만들고 spec 이름과 결과 배열의 열 번호를 고정한다. 입력 순서가 `spec_names` 순서이며, spec 이름은 대소문자를 구분하지 않는다. 등록하면 target·weight 배열도 0으로 다시 만들므로 설정 전에 호출한다.
+`AutoCircuit.registerSpecs(...)`는 suffix마다 parser를 만들고 spec 이름과 결과 배열의 열 번호를 고정한다. `spec_names`는 입력 순서를 따르며, `post`의 spec은 마지막 순서로 집계된다. spec 이름은 대소문자를 구분하지 않는다. 등록하면 target은 `0`, 두 weight 배열은 `1`로 다시 만들므로 설정 전에 호출한다.
 
-`evaluateSpec(i, folder)`는 다음 순서로 `spec_batch[i]`를 채운다.
+`evaluateSpec(i, folder)`는 등록한 `<i>.<suffix>` 파일을 읽고, `evaluatePostSpec(i, folder)`는 `post`에 등록한 `post_<i>.<suffix>` 파일을 읽는다. 두 메서드 모두 파일에 적힌 순서와 관계없이 `name = value`에서 이름으로 spec을 찾는다.
 
-1. 등록한 `<i>.<suffix>` 파일을 binary mode로 한 번 연다.
-2. `=` 왼쪽 이름이 등록된 spec이면 오른쪽 값을 `float`로 읽어 해당 열에 쓴다.
-3. 값이 `failed`이면 그 열에 `-1e10`을 쓴다.
-4. 필요한 spec을 모두 찾으면 그 파일 읽기를 끝내고 다음 suffix로 넘어간다.
-
-이 parser는 analysis나 `.measure`의 의미를 해석하지 않는다. 결과 파일 안의 순서는 자유지만 등록한 이름은 모두 있어야 한다.
-
-등록한 파일이 없으면 파일 읽기에서 실행이 중단된다. 파일은 있으나 이름이 빠지면 해당 열이 채워지지 않아 이전 값이나 초기화되지 않은 값이 남을 수 있다. 누락을 `failed`로 바꾸는 처리는 없으며, `temp/error`도 생성만 하고 param을 옮기지 않는다. `failed`는 `valid_batch`를 바꾸지 않으므로 별도의 유효성 필터 대신 FoM 계산과 `reject_spec`에 반영된다.
+deck을 실행한 뒤 등록된 파일이나 이름이 없거나 측정값이 `failed` 또는 비유한값이면 해당 spec을 `-1e10`으로 기록한다. `deck_path`의 deck이 등록된 파일을 만들지 못하면 `param_i`를 작업 폴더의 `error`에 복사한다.
 
 FoM 계산은 `Circuit`, 탐색은 `Solver`, 보관은 `Store`가 담당한다. custom parser는 같은 설계안·spec 순서를 유지하고, solver나 store에서 FoM을 다시 계산하지 않는다.
 

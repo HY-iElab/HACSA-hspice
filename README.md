@@ -21,7 +21,7 @@ This program requires HSPICE decks to follow a specific format. For custom handl
 
 ### Python dependencies
 
-Python 3.6.2 or later.
+Python 3.8 or later.
 
 ```bash
 python -m pip install -r requirements.txt
@@ -75,14 +75,14 @@ The following example sets targets and weights manually (see `sample_manual.json
 - `deck_imports`: List of files to copy into the working folder alongside the deck. Use `sample/pdk` for the `.include "pdk"` line in `deck_fc`. List multiple files in order inside `[ ]`, or omit this field if no supporting files are needed.
 - `specs`: Names of the specs to read from each HSPICE result file. `ms0` and `ma0` are file suffixes. The order of the entries and names determines the spec order (see [Register spec locations](#en-3-register-spec-locations)).
 - `reject_spec`: Lower bounds on the performance metrics (specs) of designs to retain. A design is excluded if any spec falls below its bound. Omitting this field disables this filter. The default store retains the Pareto set of the designs that pass.
-- `max_evals`: Evaluation count at which the solver should stop. Evaluations run in batches, so the actual count may be slightly higher.
+- `max_evals`: Evaluation count at which the solver should stop. Evaluations run in batches, so the actual count may be higher.
 - `early_stop`: Whether to stop when the targets are met (default: `false`).
-- `target_spec`: Minimum target value for each spec (set automatically if omitted).
+- `target_spec`: Minimum target value for each spec (default: `0`).
 - `pre_weight`: Positive weights applied to the figure of merit (FoM) when any target is unmet.
 - `post_weight`: Nonnegative weights applied to the FoM when all targets are met. If either weight array is omitted, both are set automatically.
 - `design_space`: [Search ranges](#en-design-space-definition) for the deck's design variables. Each array is ordered as `[lower, upper, resolution, unit, is_log]`.
 
-`reject_spec`, `target_spec`, `pre_weight`, and `post_weight` must all follow the registration order in `specs`. The mapping for `sample/deck_fc` is shown below.
+`reject_spec`, `target_spec`, `pre_weight`, and `post_weight` must all follow the registration order in `specs`, with `post` specs appended last. The mapping for `sample/deck_fc` is shown below.
 
 | Index | Spec registered in `specs` | `reject_spec` | `target_spec` | `pre_weight` | `post_weight` |
 |---:|---|---:|---:|---:|---:|
@@ -98,6 +98,7 @@ Optional JSON fields:
 - `auto_fom`: Exponent controlling the number of Sobol samples for automatic configuration (default: `7`). The sample count is `2^auto_fom`.
 - `parallel`: How HSPICE evaluates designs. `true` evaluates them in parallel (default); `false` evaluates them sequentially.
 - `digits`: Maximum number of decimal places for parameters written to the deck (default: `3`, as in 0.xxx). When `resolution` is `null`, the search increment is `10**(-digits)`.
+- `post_deck_path`: Path to the deck for [post evaluation](docs/ADVANCED_USE.md#en-post-evaluation). Register its specs under `specs.post`.
 
 <a id="en-choosing-a-solver"></a>
 
@@ -121,7 +122,7 @@ To use a custom solver, implement the `Solver` interface and place it in the `So
 
 ### Automatic targets and weights
 
-Supplied targets and a complete pair of weight arrays are used as provided. Missing targets or weights are derived by evaluating Sobol samples with HSPICE.
+Supplied targets and a complete pair of weight arrays are used as provided. Missing targets or weights are derived by evaluating Sobol samples with HSPICE. Specs from `post_deck_path` are excluded from automatic setup and retain their targets and weights (defaults: `0` and `1`).
 
 | `target_spec` | `pre_weight`, `post_weight` | Behavior |
 |---|---|---|
@@ -201,7 +202,7 @@ Naming rules:
 
 ### 3. Register spec locations
 
-Specs are computed by the deck's analyses and `.measure` statements. Add the following option so that `AutoCircuit` can read results in `name = value` format.
+Compute specs in the deck with analyses and `.measure` statements, and write each exactly once under a unique name. `AutoCircuit` reads measurement files in `name = value` format. Add the following option to the deck to make HSPICE write this format.
 
 ```spice
 .option measform=2
@@ -218,9 +219,9 @@ In the JSON configuration, use `specs` to specify the result file suffixes and t
 
 This example registers the specs for `sample/deck_fc`. If the runnable deck is named `0`, current is read from `0.ms0` and the other four specs from `0.ma0`. `AutoCircuit` does not infer measurement files or spec names from the deck.
 
-Spec order follows **the order of entries in `specs`, then the order of names in each array**. In this example, the order is current, gain, log10_ugbw, PM, and CMRR. All four configuration arrays follow this order. Entries within the measurement files may appear in a different order.
+Spec order follows **the order of entries in `specs`, then the order of names in each array**, with `post` specs appended last. In this example, the order is current, gain, log10_ugbw, PM, and CMRR. All four configuration arrays follow this order. Entries within the measurement files may appear in a different order.
 
-Each registered file must contain all names specified for it. A measurement value of `failed` is read as `-1e10` for that spec only. See [Reading measurement results](docs/ADVANCED_USE.md#en-reading-measurement-results) for the distinction between missing files or names and failed measurements.
+After running a deck, HACSA records failed or missing measurements as `-1e10` for that spec. See [Reading measurement results](docs/ADVANCED_USE.md#en-reading-measurement-results).
 
 Write all specs so that higher values are better. For quantities where lower values are better, reverse the sign in the deck. Use existing analysis and `.measure` definitions that satisfy this rule.
 
@@ -297,23 +298,21 @@ Logarithmic scale:
 
 $x = 10^{\log_{10}(\mathrm{lower}) + v(\log_{10}(\mathrm{upper}) - \log_{10}(\mathrm{lower}))}$
 
-The converted value is rounded to the specified `resolution`. `is_log` does not change the value range, but it can affect solver performance.
+The converted value is rounded to the nearest value within the bounds that can be written with `digits` decimal places. If `resolution` is set, only values of the form `lower + n × resolution` for nonnegative integers `n` are used. `is_log` does not change the value range, but it can affect solver performance.
 
 <a id="en-fom-definition"></a>
 
-## FoM definition
+## Default FoM
 
 The FoM is the score that the `Solver` maximizes. The default FoM uses separate calculations before and after the targets are met.
 
 While any target remains unmet, only shortfalls contribute to the score.
 
-$\mathrm{pre\\\_FoM} = \sum_i \min(\mathrm{spec}_i - \mathrm{target}_i, 0) \times \mathrm{pre\\\_weight}_i$
+$`\mathrm{pre\_FoM} = \sum_i \min(\mathrm{spec}_i - \mathrm{target}_i, 0) \times \mathrm{pre\_weight}_i`$
 
 A design that meets every target has a `pre_FoM` of 0. The following score is applied to that design.
 
-$\mathrm{post\\\_FoM} = \sum_i (\mathrm{spec}_i - \mathrm{target})_i \times \mathrm{post\\\_weight}_i$
-
-If `early_stop` is `true`, the run stops when the best FoM is 0 or greater. Use the default, `false`, to keep improving the score after the targets are met.
+$`\mathrm{post\_FoM} = \sum_i (\mathrm{spec}_i - \mathrm{target}_i) \times \mathrm{post\_weight}_i`$
 
 For a custom FoM, see the [FoM contract](docs/ADVANCED_USE.md#en-fom-contract).
 
@@ -340,7 +339,7 @@ See [RESULTS_en.md](docs/RESULTS.md#en) for the folder and file structure, Paret
 ## Checklist
 
 - The deck must include `.option measform=2`.
-- The suffixes in `specs` must match the HSPICE result files, and each file must contain every spec name registered for it.
+- Match the suffixes and spec names registered in `specs` to the HSPICE result files.
 - If the deck contains `'L0'`, `design_space` must have an entry for `"L"` or `"L0"`.
 - The registration order in `specs` must match the order of `reject_spec`, `target_spec`, `pre_weight`, and `post_weight`.
 - When setting these arrays manually, each must have as many entries as there are specs registered in `specs`.
@@ -372,7 +371,7 @@ HACSA-hspice는 HSPICE 기반 analog circuit sizing용 Python interface이다.
 
 ### Python 의존성
 
-Python 3.6.2 이상.
+의존성 설치에는 Python 3.8 이상이 필요하다.
 
 ```bash
 python -m pip install -r requirements.txt
@@ -426,14 +425,14 @@ target과 weight를 직접 지정한 설정 예제이다(`sample_manual.json` �
 - `deck_imports`: deck과 같은 실행 폴더에 복사할 파일 경로 목록. deck_fc의 `.include "pdk"`를 위해 `sample/pdk`를 지정한다. 여러 파일은 [ ] 안에 순서대로 나열하고, 보조 파일이 없으면 생략한다.
 - `specs`: HSPICE 결과 파일별로 읽을 spec 이름. `ms0`, `ma0`는 파일 suffix이며, 항목과 이름을 나열한 순서가 spec 순서이다([Spec 위치 등록](#ko-3-spec-위치-등록) 참고).
 - `reject_spec`: 보관할 design의 spec 하한. 하나라도 미달하면 design을 제외한다(생략 시 필터 미적용). 기본 저장소는 통과한 design 중 Pareto set을 보관한다.
-- `max_evals`: solver의 평가 종료 기준 횟수. batch 단위로 평가하므로 실제 횟수는 조금 넘을 수 있다.
+- `max_evals`: solver의 평가 종료 기준 횟수. batch 단위로 평가하므로 실제 횟수는 넘을 수 있다.
 - `early_stop`: target 달성 시 종료 여부(기본값 `false`).
-- `target_spec`: 각 spec의 최소 목표값(생략 시 자동 설정).
+- `target_spec`: 각 spec의 최소 목표값(기본값 `0`).
 - `pre_weight`: 하나라도 target 미달일 때 FoM에 적용할 양의 가중치.
 - `post_weight`: 모든 target 달성 시 FoM에 적용할 0 이상의 가중치. 두 weight 중 하나라도 생략하면 둘 다 자동 설정.
 - `design_space`: deck의 설계 변수별 [탐색 범위](#ko-design-space-정의). 배열 순서는 `[lower, upper, resolution, unit, is_log]`.
 
-`reject_spec`, `target_spec`, `pre_weight`, `post_weight`는 모두 `specs`의 등록 순서를 따른다(`sample/deck_fc`의 대응은 아래 표 참조).
+`reject_spec`, `target_spec`, `pre_weight`, `post_weight`는 `specs`의 등록 순서를 따르며, `post`의 spec은 마지막 순서로 집계된다. 아래 표는 `sample/deck_fc`의 spec별 설정값을 보여준다.
 
 | index | `specs`에 등록한 spec | `reject_spec` | `target_spec` | `pre_weight` | `post_weight` |
 |---:|---|---:|---:|---:|---:|
@@ -449,6 +448,7 @@ JSON에 추가할 수 있는 선택 항목이다.
 - `auto_fom`: 자동 설정용 Sobol 표본 수의 지수(기본값 `7`). 표본 수는 `2^auto_fom`.
 - `parallel`: HSPICE의 design 평가 방식. `true`는 병렬(기본값), `false`는 순차 평가.
 - `digits`: deck에 기록할 파라미터의 최대 소수 자릿수(기본값 `3`, 0.xxx). `resolution`이 `null`이면 탐색 간격은 `10**(-digits)`.
+- `post_deck_path`: [추가 평가](docs/ADVANCED_USE.md#ko-post-evaluation)에 사용할 deck 경로. 해당 spec은 `specs.post`에 등록한다.
 
 <a id="ko-solver-선택"></a>
 
@@ -472,7 +472,7 @@ JSON에 추가할 수 있는 선택 항목이다.
 
 ### Target과 weight 자동 설정
 
-입력한 target과 weight pair는 그대로 쓰고, 빠진 쪽만 HSPICE로 Sobol 표본을 평가해 구한다.
+입력한 target과 weight pair는 그대로 쓰고, 빠진 쪽만 HSPICE로 Sobol 표본을 평가해 구한다. `post_deck_path`의 spec은 자동 설정에서 제외되고 기존 target·weight를 유지한다(기본값은 각각 `0`, `1`).
 
 | `target_spec` | `pre_weight`, `post_weight` | 동작 |
 |---|---|---|
@@ -552,7 +552,7 @@ C0 n1 0 'C0'
 
 ### 3. Spec 위치 등록
 
-spec은 deck의 analysis와 `.measure`로 계산한다. `AutoCircuit`이 `name = value` 형식의 결과를 읽도록 다음 option을 넣는다.
+spec은 deck의 analysis와 `.measure`로 계산하고 중복되지 않는 이름으로 한 번씩만 저장해야 한다. `AutoCircuit`은 `name = value` 형식의 측정 결과 파일을 읽는다. HSPICE가 이 형식으로 출력하도록 deck에 다음 option을 지정해야 한다.
 
 ```spice
 .option measform=2
@@ -569,9 +569,9 @@ JSON의 `specs`에는 결과 파일 suffix와 읽을 spec 이름을 지정한다
 
 `sample/deck_fc`의 등록 예이다. 실행용 deck 이름이 `0`이면 `0.ms0`에서 전류를, `0.ma0`에서 나머지 네 spec을 읽는다. `AutoCircuit`은 deck을 해석해 측정 파일이나 spec 이름을 추론하지 않는다.
 
-spec 순서는 **`specs`의 항목 순서 → 각 배열의 이름 순서**이다. 위 예는 전류, gain, log10_ugbw, PM, CMRR 순서이며 네 설정 배열도 이 순서를 따른다. 측정 파일 안의 기록 순서는 달라도 된다.
+spec 순서는 **`specs`의 항목 순서 → 각 배열의 이름 순서**이며 `post`의 spec은 마지막 순서로 집계된다. 위 예는 전류, gain, log10_ugbw, PM, CMRR 순서이며 네 설정 배열도 이 순서를 따른다. 측정 파일 안의 기록 순서는 달라도 된다.
 
-각 등록 파일에 지정한 이름이 모두 있어야 한다. 측정값이 `failed`이면 그 spec만 `-1e10`으로 읽는다. 누락된 파일·이름과 실패값의 차이는 [측정 결과 읽기](docs/ADVANCED_USE.md#ko-측정-결과-읽기)를 참고한다.
+deck 실행 후 측정에 실패했거나 측정값이 누락된 spec을 `-1e10`으로 기록한다. [측정 결과 읽기](docs/ADVANCED_USE.md#ko-측정-결과-읽기)를 참고한다.
 
 모든 spec은 클수록 좋게 저장해야 한다. 작을수록 좋은 값은 deck에서 부호를 반전한다. analysis와 `.measure`는 이 규칙을 만족하는 기존 정의를 사용한다.
 
@@ -636,7 +636,7 @@ prefix 항목은 같은 prefix의 모든 설계 변수에 적용할 기본값이
 "M10": [30, 60, 1, "", false]
 ```
 
-`M10`만 `30`-`60`, 나머지 `M` 변수는 `1`-`60`을 사용한다. deck의 각 prefix에는 기본 항목 또는 모든 개별 항목이 필요하다. deck에 없는 `design_space` 항목은 사용하지 않는다.
+`M10`만 `30`\~`60`, 나머지 `M` 변수는 `1`\~`60`을 사용한다. deck의 각 prefix에는 기본 항목 또는 모든 개별 항목이 필요하다. deck에 없는 `design_space` 항목은 사용하지 않는다.
 
 solver가 제안한 `[0, 1]` 범위의 값 `v`는 실제 값 `x`로 다음처럼 변환된다.
 
@@ -648,23 +648,21 @@ log scale:
 
 $x = 10^{\log_{10}(\mathrm{lower}) + v(\log_{10}(\mathrm{upper}) - \log_{10}(\mathrm{lower}))}$
 
-변환한 값은 `resolution`에 맞춰 반올림된다. `is_log`는 값의 범위를 바꾸지 않지만 solver 성능에는 영향을 줄 수 있다.
+변환한 값은 범위 안에서 소수 `digits`자리로 기록할 수 있는 가장 가까운 값으로 반올림된다. `resolution`을 지정하면 `n`이 0 이상의 정수인 `lower + n × resolution` 값만 사용한다. `is_log`는 값의 범위를 바꾸지 않지만 solver 성능에는 영향을 줄 수 있다.
 
 <a id="ko-fom-정의"></a>
 
-## FoM 정의
+## Default FoM
 
 FoM은 `Solver`가 최대화하는 점수이다. 기본 FoM은 target 달성 전과 후를 나누어 계산한다.
 
 target을 만족하지 못한 동안에는 부족분만 반영한다.
 
-$\mathrm{pre\\\_FoM} = \sum_i \min(\mathrm{spec}_i - \mathrm{target}_i, 0) \times \mathrm{pre\\\_weight}_i$
+$`\mathrm{pre\_FoM} = \sum_i \min(\mathrm{spec}_i - \mathrm{target}_i, 0) \times \mathrm{pre\_weight}_i`$
 
 모든 target을 만족한 design의 `pre_FoM`은 0이다. 이 design에는 다음 점수를 적용한다.
 
-$\mathrm{post\\\_FoM} = \sum_i (\mathrm{spec}_i - \mathrm{target})_i \times \mathrm{post\\\_weight}_i$
-
-`early_stop`이 `true`이면 최고 FoM이 0 이상일 때 종료한다. 달성 후 점수를 더 높이려면 기본값 `false`를 사용한다.
+$`\mathrm{post\_FoM} = \sum_i (\mathrm{spec}_i - \mathrm{target}_i) \times \mathrm{post\_weight}_i`$
 
 독자적인 FoM 설계는 [FoM Contract](docs/ADVANCED_USE.md#ko-fom-contract)를 참고한다.
 
@@ -672,14 +670,14 @@ $\mathrm{post\\\_FoM} = \sum_i (\mathrm{spec}_i - \mathrm{target})_i \times \mat
 
 ## 결과 파일
 
-결과는 `result_{run_name}` 디렉토리에 저장한다(`run_name`이 비면 `result`).
+결과는 `result_{run_name}` 디렉터리에 저장한다(`run_name`이 비면 `result`).
 
 실행 중 best FoM과 함께 갱신되는 파일:
 
 - `best_param`: FoM이 가장 큰 design의 parameter
 - `best_spec`: 해당 design의 spec과 FoM
 
-기본 저장소 `StoreParetoFront`는 모든 spec이 `reject_spec` 이상인 design 중 Pareto set을 result 디렉토리에 저장한다.
+기본 저장소 `StoreParetoFront`는 모든 spec이 `reject_spec` 이상인 design 중 Pareto set을 result 디렉터리에 저장한다.
 
 - `param_0`, `param_1`, ...: archive에 남은 design의 parameter
 - `result_spec.csv`: 각 design의 index, FoM, spec
@@ -691,7 +689,7 @@ $\mathrm{post\\\_FoM} = \sum_i (\mathrm{spec}_i - \mathrm{target})_i \times \mat
 ## 점검 항목
 
 - deck에 `.option measform=2`가 있어야 한다.
-- `specs`의 suffix가 HSPICE 결과 파일과 일치하고, 각 파일에 등록한 spec 이름이 모두 있어야 한다.
+- `specs`의 suffix와 spec 이름을 HSPICE 결과 파일에 맞춘다.
 - deck에 `'L0'`가 있다면 `design_space`에 `"L"`이나 `"L0"` 항목이 있어야 한다.
 - `specs`의 등록 순서와 `reject_spec`, `target_spec`, `pre_weight`, `post_weight` 순서가 일치해야 한다.
 - 수동 설정에서는 네 spec 배열의 길이가 `specs`에 등록한 spec 개수와 같아야 한다.
