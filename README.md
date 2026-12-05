@@ -332,7 +332,7 @@ The default store, `StoreParetoFront`, saves the Pareto set of designs whose spe
 - `param_0`, `param_1`, ...: Parameters of the designs retained in the archive.
 - `result_spec.csv`: Index, FoM, and specs of each design.
 
-See [RESULTS_en.md](docs/RESULTS.md#en) for the folder and file structure, Pareto selection criteria, and performance comparisons using the CSV.
+See [RESULTS.md](docs/RESULTS.md#en) for the folder and file structure, Pareto selection criteria, and performance comparisons using the CSV.
 
 <a id="en-checklist"></a>
 
@@ -346,7 +346,7 @@ See [RESULTS_en.md](docs/RESULTS.md#en) for the folder and file structure, Paret
 - Reverse the sign in the deck for specs where lower values are better.
 - Before running, check whether you need to keep the existing temporary and results folders for the same `run_name`.
 
-See [ADVANCED_USE_en.md](docs/ADVANCED_USE.md#en) for solver, FoM, and store choices, and for custom `Circuit` implementations.
+See [ADVANCED_USE.md](docs/ADVANCED_USE.md#en) for solver, FoM, and store choices, and for custom `Circuit` implementations.
 
 </details>
 
